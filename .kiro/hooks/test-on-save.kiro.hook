@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "name": "Run backend tests on save",
+  "description": "Runs pytest on the backend test suite whenever a backend app or test Python file is saved.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "backend/app/*.py",
+      "backend/tests/*.py"
+    ]
+  },
+  "then": {
+    "type": "runCommand",
+    "command": "pytest backend/tests -v"
+  }
+}
