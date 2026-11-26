@@ -11,7 +11,7 @@ Each task references the requirements it satisfies. Check off as completed.
   - Create `backend/app/__init__.py`, `requirements.txt`, `.env.example`.
   - _Requirements: 1.1_
 
-- [ ] 3. Pydantic models and DB schema (`models.py`)
+- [x] 3. Pydantic models and DB schema (`models.py`)
   - Inbound request, response, telemetry, and the SQLite log row model.
   - _Requirements: 1.1, 1.4, 1.5, 6.1_
 
@@ -29,16 +29,16 @@ Each task references the requirements it satisfies. Check off as completed.
   - Open-Meteo geocoding + forecast; BMKG XML warnings; graceful failures.
   - _Requirements: 3.1, 3.2, 3.3, 3.4_
 
-- [ ] 7. Grounded RAG engine (`rag_engine.py`)
+- [x] 7. Grounded RAG engine (`rag_engine.py`)
   - Chunk + retrieve from `emergency_guides.md`; LLM summary when key present;
     extractive fallback otherwise; grounded only in source.
   - _Requirements: 4.2, 4.3, 4.4, 4.5, 4.6_
 
-- [ ] 8. Emergency guides source (`data/emergency_guides.md`)
+- [x] 8. Emergency guides source (`data/emergency_guides.md`)
   - Grounded SOPs: earthquake, flood, first aid, hotlines.
   - _Requirements: 4.2, 4.3_
 
-- [ ] 9. FastAPI app + ingress (`main.py`)
+- [x] 9. FastAPI app + ingress (`main.py`)
   - App, CORS, SQLite log, `POST /api/sms/incoming`, latency timer, telemetry
     assembly.
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 6.1, 6.2, 6.3_

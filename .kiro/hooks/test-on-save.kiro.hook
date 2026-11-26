@@ -12,6 +12,6 @@
   },
   "then": {
     "type": "runCommand",
-    "command": "pytest backend/tests -v"
+    "command": "backend/.venv/Scripts/python.exe -m pytest backend/tests -v"
   }
 }
