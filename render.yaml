@@ -1,0 +1,24 @@
+# Render Blueprint for the ZeroBar FastAPI backend.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: zerobar-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --app-dir backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.10.9
+      # All keys below are optional. With no LLM key, the RAG engine uses
+      # the deterministic extractive fallback.
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      # Extra allowed frontend origin. *.vercel.app is already allowed.
+      - key: FRONTEND_ORIGIN
+        sync: false

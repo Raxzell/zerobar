@@ -179,3 +179,36 @@ def test_cors(client, origin, allowed):
         "Origin": origin, "Access-Control-Request-Method": "POST"})
     got = r.headers.get("access-control-allow-origin")
     assert (got == origin) is allowed
+
+
+# --- end-to-end constraint audit -------------------------------------------------
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+
+@settings(max_examples=60, deadline=None,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(message=st.text(min_size=1, max_size=1000).filter(lambda s: s.strip()))
+def test_any_inbound_gives_gsm7_reply_within_300(client, monkeypatch, message):
+    # Upstream feeds echo junk back, to prove the formatter guards every route.
+    monkeypatch.setattr(router_mod.weather_service, "get_weather",
+                        lambda city, lang="en", client=None: city * 50 + " \U0001f600")
+    monkeypatch.setattr(router_mod.weather_service, "get_alerts",
+                        lambda lang="en", client=None: "**ALERT** \u2014 " * 60)
+    r = post(client, sender="1", message=message)
+    assert r.status_code == 200
+    reply = r.json()["reply"]
+    assert len(reply) <= 300
+    assert all(ch in GSM7_ALLOWED for ch in reply)
+
+
+@respx.mock
+@pytest.mark.parametrize("message", ["HELP", "BANTUAN", "  help  "])
+def test_keyword_routes_never_call_llm_even_with_key(client, monkeypatch, message):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    llm = respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json={"choices": [{"message": {"content": "x"}}]}))
+    body = post(client, sender="1", message=message).json()
+    assert llm.call_count == 0
+    assert body["telemetry"]["used_llm"] is False

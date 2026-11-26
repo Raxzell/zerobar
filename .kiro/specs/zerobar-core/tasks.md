@@ -51,26 +51,26 @@ Each task references the requirements it satisfies. Check off as completed.
   - Hypothesis: output always GSM-7, always `<= 300`, never mid-word cut.
   - _Requirements: 5.1, 5.3, 5.4_
 
-- [ ] 12. Frontend scaffold (Vite + React + TS + Tailwind)
+- [x] 12. Frontend scaffold (Vite + React + TS + Tailwind)
   - `package.json`, `index.html`, `main.tsx`, `App.tsx`.
   - _Requirements: 7.1_
 
-- [ ] 13. VirtualPhone component (`VirtualPhone.tsx`)
+- [x] 13. VirtualPhone component (`VirtualPhone.tsx`)
   - Retro keypad + SMS thread posting to `/api/sms/incoming`.
   - _Requirements: 7.1_
 
-- [ ] 14. GatewayLogs component (`GatewayLogs.tsx`)
+- [x] 14. GatewayLogs component (`GatewayLogs.tsx`)
   - Live telemetry + bandwidth-savings inspector.
   - _Requirements: 6.3, 7.2_
 
-- [ ] 15. SetupModal component (`SetupModal.tsx`)
+- [x] 15. SetupModal component (`SetupModal.tsx`)
   - Android SMS Gateway webhook + cURL guide.
   - _Requirements: 7.3_
 
-- [ ] 16. Deployment configs
+- [x] 16. Deployment configs
   - `render.yaml` (backend), `vercel.json` (frontend).
   - _Requirements: foundation_
 
-- [ ] 17. README
+- [x] 17. README
   - Premise, architecture, run steps, judge quick-start.
   - _Requirements: foundation_
