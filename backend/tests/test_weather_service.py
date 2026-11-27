@@ -4,6 +4,8 @@ Covers geocoding, forecast formatting, city-not-found, and graceful failure
 on upstream errors (requirements 3.1, 3.3, 3.4).
 """
 
+import logging
+
 import httpx
 import pytest
 import respx
@@ -82,8 +84,10 @@ def test_get_weather_upstream_failure_is_graceful():
         })
     )
     respx.get(ws.FORECAST_URL).mock(return_value=httpx.Response(500))
+    respx.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(503))
     text = ws.get_weather("Oslo", lang="en")
-    assert "unavailable" in text.lower()
+    assert text == "Weather data unavailable right now."
 
 
 def test_get_weather_empty_city_returns_usage():
@@ -158,7 +162,8 @@ def test_user_agent_header_is_sent():
     ws.get_weather("Oslo")
     ws.get_alerts()
     for route in (geo, fc, bmkg):
-        assert route.calls[0].request.headers["user-agent"] == "ZeroBar-SMS-Gateway/1.0"
+        assert route.calls[0].request.headers["user-agent"] == (
+            "Mozilla/5.0 (compatible; ZeroBar/1.0)")
 
 
 @respx.mock
@@ -224,13 +229,151 @@ def test_forecast_retries_once_then_succeeds(no_sleep):
 @respx.mock
 def test_gives_up_after_one_retry(no_sleep):
     route = respx.get(ws.GEOCODE_URL).mock(side_effect=httpx.ConnectError("down"))
-    assert "not found" in ws.get_weather("Jakarta").lower()
+    respx.get(url__startswith="https://wttr.in/").mock(
+        side_effect=httpx.ConnectError("down"))
+    assert ws.get_weather("Jakarta") == "Weather data unavailable right now."
     assert route.call_count == 2
 
 
 @respx.mock
-def test_http_errors_are_not_retried(no_sleep):
-    route = respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(500))
+@pytest.mark.parametrize("status", [429, 500, 502, 503])
+def test_429_and_5xx_are_retried_once(no_sleep, status):
+    route = respx.get(ws.GEOCODE_URL).mock(
+        side_effect=[httpx.Response(status), GEO_OK])
+    assert ws.geocode_city("Jakarta").name == "Jakarta"
+    assert route.call_count == 2
+    assert no_sleep == [0.3]
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_other_http_errors_are_not_retried(no_sleep, status):
+    route = respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(status))
     assert ws.geocode_city("Jakarta") is None
     assert route.call_count == 1
     assert no_sleep == []
+
+
+# --- logging -----------------------------------------------------------------------
+
+@respx.mock
+def test_status_code_is_logged(no_sleep, caplog):
+    respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(503, text="busy"))
+    respx.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(503))
+    with caplog.at_level(logging.WARNING, logger="zerobar.weather"):
+        ws.get_weather("Jakarta")
+    assert "Open-Meteo geocoding failed: HTTP 503" in caplog.text
+    assert "wttr.in fallback failed: HTTP 503" in caplog.text
+
+
+@respx.mock
+def test_exception_details_are_logged(no_sleep, caplog):
+    respx.get(ws.GEOCODE_URL).mock(return_value=GEO_OK)
+    respx.get(ws.FORECAST_URL).mock(side_effect=httpx.ReadTimeout("read timed out"))
+    respx.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(500))
+    with caplog.at_level(logging.WARNING, logger="zerobar.weather"):
+        ws.get_weather("Jakarta")
+    assert "Open-Meteo forecast failed: ReadTimeout: read timed out" in caplog.text
+
+
+# --- wttr.in fallback ----------------------------------------------------------------
+
+WTTR_JAKARTA = {
+    "current_condition": [{
+        "temp_C": "31", "windspeedKmph": "13",
+        "weatherDesc": [{"value": "Partly cloudy"}],
+    }],
+    "weather": [{
+        "mintempC": "25", "maxtempC": "33",
+        "hourly": [{"chanceofrain": "10"}, {"chanceofrain": "65"},
+                   {"chanceofrain": "40"}],
+    }],
+}
+
+
+def mock_wttr_ok():
+    return respx.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(200, json=WTTR_JAKARTA))
+
+
+@respx.mock
+def test_wttr_fallback_when_geocoding_is_down(no_sleep):
+    wttr_ok = mock_wttr_ok()
+    respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(503))
+    assert ws.get_weather("jakarta") == (
+        "Jakarta: 31C, partly cloudy. Low 25C High 33C. Rain 65%. Wind 13 km/h.")
+    sent = wttr_ok.calls[0].request
+    assert sent.url.path == "/jakarta"
+    assert sent.url.params["format"] == "j1"
+
+
+@respx.mock
+def test_wttr_fallback_when_forecast_is_down(no_sleep):
+    wttr_ok = mock_wttr_ok()
+    respx.get(ws.GEOCODE_URL).mock(return_value=GEO_OK)
+    respx.get(ws.FORECAST_URL).mock(side_effect=httpx.ConnectError("down"))
+    assert ws.get_weather("Jakarta").startswith("Jakarta: 31C, partly cloudy.")
+
+
+@respx.mock
+def test_wttr_fallback_on_network_error(no_sleep):
+    wttr_ok = mock_wttr_ok()
+    respx.get(ws.GEOCODE_URL).mock(side_effect=httpx.ConnectTimeout("slow"))
+    assert "Rain 65%" in ws.get_weather("Jakarta")
+
+
+def test_wttr_not_used_when_open_meteo_works(respx_mock):
+    wttr = respx_mock.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(200, json=WTTR_JAKARTA))
+    respx_mock.get(ws.GEOCODE_URL).mock(return_value=GEO_OK)
+    respx_mock.get(ws.FORECAST_URL).mock(return_value=FC_OK)
+    ws.get_weather("Jakarta")
+    assert wttr.call_count == 0
+
+
+def test_wttr_not_used_for_unknown_city(respx_mock):
+    wttr = respx_mock.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(200, json=WTTR_JAKARTA))
+    respx_mock.get(ws.GEOCODE_URL).mock(
+        return_value=httpx.Response(200, json={"results": []}))
+    assert "not found" in ws.get_weather("Zzxnowhere").lower()
+    assert wttr.call_count == 0
+
+
+@respx.mock
+def test_wttr_city_is_url_encoded(no_sleep):
+    wttr_ok = mock_wttr_ok()
+    respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(500))
+    ws.get_weather("New York/../admin")
+    raw = wttr_ok.calls[0].request.url.raw_path
+    assert raw.startswith(b"/New%20York%2F..%2Fadmin")
+    assert wttr_ok.calls[0].request.url.host == "wttr.in"
+
+
+@respx.mock
+def test_wttr_bad_json_gives_unavailable(no_sleep):
+    respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(500))
+    respx.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(200, json={"oops": True}))
+    assert ws.get_weather("Jakarta") == "Weather data unavailable right now."
+
+
+@respx.mock
+def test_wttr_missing_fields_are_left_out(no_sleep):
+    respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(500))
+    respx.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(200, json={"current_condition": [{
+            "temp_C": "18", "weatherDesc": [{"value": "Light rain"}]}]}))
+    assert ws.get_weather("Oslo") == "Oslo: 18C, light rain."
+
+
+@respx.mock
+def test_wttr_reply_is_gsm7_and_short(no_sleep):
+    wttr_ok = mock_wttr_ok()
+    from app.sms_formatter import GSM7_ALLOWED, format_sms_reply
+    respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(500))
+    out = format_sms_reply(ws.get_weather("Jakarta"))
+    assert out["char_count"] <= 300
+    assert all(ch in GSM7_ALLOWED for ch in out["message"])

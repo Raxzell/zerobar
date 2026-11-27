@@ -3,11 +3,13 @@
 Sources:
 - Open-Meteo Geocoding API  -> resolve a city name to lat/lon.
 - Open-Meteo Forecast API   -> current conditions + today's outlook.
+- wttr.in (format=j1)       -> fallback when Open-Meteo fails or is non-200.
 - BMKG                      -> Indonesian earthquake feed (autogempa.xml).
 
 All replies are short English plain text. Every network call is wrapped so an
 upstream failure yields a short ASCII message instead of raising. The router
 passes the result to the SMS formatter, which still sanitizes and truncates.
+Upstream failures are logged with logger.warning so they show in Render logs.
 
 The ``lang`` parameters are kept for backward compatibility with the
 Indonesian keywords (CUACA, PERINGATAN); output is English either way.
@@ -15,10 +17,13 @@ Indonesian keywords (CUACA, PERINGATAN); output is English either way.
 
 from __future__ import annotations
 
+import logging
 import re
+import string
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from defusedxml import ElementTree as DefusedET
@@ -26,14 +31,15 @@ from defusedxml.common import DefusedXmlException
 
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+WTTR_URL = "https://wttr.in/{city}"
 BMKG_QUAKE_URL = "https://data.bmkg.go.id/DataMKG/TEWS/autogempa.xml"
 
-USER_AGENT = "ZeroBar-SMS-Gateway/1.0"
+USER_AGENT = "Mozilla/5.0 (compatible; ZeroBar/1.0)"
 _HEADERS = {"User-Agent": USER_AGENT}
 
 _TIMEOUT = httpx.Timeout(10.0)
 
-# One retry after a short pause, for slow cold-start networks on cloud hosts.
+# One retry after a short pause, for slow or busy upstreams on cloud hosts.
 _RETRY_BACKOFF_S = 0.3
 _RETRYABLE = (httpx.TimeoutException, httpx.ConnectError)
 
@@ -41,6 +47,8 @@ USAGE = "Usage: WEATHER <city>"
 NO_ALERTS = "No active earthquake alerts."
 ALERTS_UNAVAILABLE = "Alert data unavailable right now."
 WEATHER_UNAVAILABLE = "Weather data unavailable right now."
+
+logger = logging.getLogger("zerobar.weather")
 
 # WMO weather interpretation codes -> short ASCII label.
 _WMO_CODES = {
@@ -73,27 +81,108 @@ class GeoPlace:
     longitude: float
 
 
+class OpenMeteoError(Exception):
+    """Open-Meteo could not answer (network error or non-200)."""
+
+
 def _new_client() -> httpx.Client:
     return httpx.Client(timeout=_TIMEOUT, headers=_HEADERS)
 
 
-def _get_with_retry(client: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-    """GET with a single retry on timeout or connect errors.
+def _should_retry_status(code: int) -> bool:
+    return code == 429 or 500 <= code <= 599
 
+
+def _get_with_retry(client: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
+    """GET with a single retry on timeouts, connect errors, 429 and 5xx.
+
+    Returns the last response; the caller decides what a non-200 means.
     The User-Agent is set per request too, so injected clients send it.
     """
     kwargs.setdefault("headers", _HEADERS)
     try:
-        return client.get(url, **kwargs)
-    except _RETRYABLE:
-        time.sleep(_RETRY_BACKOFF_S)
-        return client.get(url, **kwargs)
+        resp = client.get(url, **kwargs)
+    except _RETRYABLE as exc:
+        logger.warning("GET %s failed (%s: %s), retrying once",
+                       url, type(exc).__name__, exc)
+    else:
+        if not _should_retry_status(resp.status_code):
+            return resp
+        logger.warning("GET %s returned HTTP %s, retrying once",
+                       url, resp.status_code)
+    time.sleep(_RETRY_BACKOFF_S)
+    return client.get(url, **kwargs)
 
 
 def _describe_code(code: int | None) -> str:
     if code is None:
         return "n/a"
     return _WMO_CODES.get(int(code), "n/a")
+
+
+def _open_meteo_get(client: httpx.Client, stage: str, url: str,
+                    params: dict[str, Any]) -> Any:
+    """GET + JSON decode for Open-Meteo. Raises OpenMeteoError on failure."""
+    try:
+        resp = _get_with_retry(client, url, params=params)
+    except httpx.HTTPError as exc:
+        logger.warning("Open-Meteo %s failed: %s: %s",
+                       stage, type(exc).__name__, exc)
+        raise OpenMeteoError(stage) from exc
+    if resp.status_code != 200:
+        logger.warning("Open-Meteo %s failed: HTTP %s: %s",
+                       stage, resp.status_code, resp.text[:200])
+        raise OpenMeteoError(stage)
+    try:
+        return resp.json()
+    except ValueError as exc:
+        logger.warning("Open-Meteo %s returned bad JSON: %s", stage, exc)
+        raise OpenMeteoError(stage) from exc
+
+
+def _geocode(city: str, client: httpx.Client) -> GeoPlace | None:
+    """Return the place, or None if Open-Meteo found no match.
+
+    Raises OpenMeteoError when Open-Meteo itself fails.
+    """
+    data = _open_meteo_get(
+        client, "geocoding", GEOCODE_URL,
+        {"name": city, "count": 1, "language": "en", "format": "json"},
+    )
+    results = (data.get("results") or []) if isinstance(data, dict) else []
+    if not results:
+        return None
+    top = results[0]
+    try:
+        return GeoPlace(
+            name=top.get("name", city),
+            country=top.get("country_code", "") or top.get("country", ""),
+            latitude=float(top["latitude"]),
+            longitude=float(top["longitude"]),
+        )
+    except (KeyError, ValueError, TypeError) as exc:
+        logger.warning("Open-Meteo geocoding returned a bad result: %s", exc)
+        raise OpenMeteoError("geocoding") from exc
+
+
+def _forecast(place: GeoPlace, client: httpx.Client) -> dict:
+    """Return the forecast JSON. Raises OpenMeteoError on failure."""
+    data = _open_meteo_get(
+        client, "forecast", FORECAST_URL,
+        {
+            "latitude": place.latitude,
+            "longitude": place.longitude,
+            "current": "temperature_2m,weather_code,wind_speed_10m",
+            "daily": "temperature_2m_max,temperature_2m_min,"
+                     "precipitation_probability_max",
+            "timezone": "auto",
+            "forecast_days": 1,
+        },
+    )
+    if not isinstance(data, dict):
+        logger.warning("Open-Meteo forecast returned non-object JSON")
+        raise OpenMeteoError("forecast")
+    return data
 
 
 def geocode_city(city: str, client: httpx.Client | None = None) -> GeoPlace | None:
@@ -104,24 +193,8 @@ def geocode_city(city: str, client: httpx.Client | None = None) -> GeoPlace | No
     owns = client is None
     client = client or _new_client()
     try:
-        resp = _get_with_retry(
-            client,
-            GEOCODE_URL,
-            params={"name": city, "count": 1, "language": "en", "format": "json"},
-        )
-        resp.raise_for_status()
-        data: dict[str, Any] = resp.json()
-        results = data.get("results") or []
-        if not results:
-            return None
-        top = results[0]
-        return GeoPlace(
-            name=top.get("name", city),
-            country=top.get("country_code", "") or top.get("country", ""),
-            latitude=float(top["latitude"]),
-            longitude=float(top["longitude"]),
-        )
-    except (httpx.HTTPError, KeyError, ValueError, TypeError):
+        return _geocode(city, client)
+    except OpenMeteoError:
         return None
     finally:
         if owns:
@@ -133,34 +206,91 @@ def fetch_forecast(place: GeoPlace, client: httpx.Client | None = None) -> dict 
     owns = client is None
     client = client or _new_client()
     try:
-        resp = _get_with_retry(
-            client,
-            FORECAST_URL,
-            params={
-                "latitude": place.latitude,
-                "longitude": place.longitude,
-                "current": "temperature_2m,weather_code,wind_speed_10m",
-                "daily": "temperature_2m_max,temperature_2m_min,"
-                         "precipitation_probability_max",
-                "timezone": "auto",
-                "forecast_days": 1,
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()
-    except (httpx.HTTPError, ValueError, TypeError):
+        return _forecast(place, client)
+    except OpenMeteoError:
         return None
     finally:
         if owns:
             client.close()
 
 
+def format_weather(name: str, temp: Any, condition: str, low: Any = None,
+                   high: Any = None, rain: Any = None, wind: Any = None) -> str:
+    """Build the one-line reply shared by Open-Meteo and wttr.in:
+
+    "{City}: {temp}C, {condition}. Low {min}C High {max}C. Rain {rain}%.
+    Wind {wind} km/h." Missing values are left out.
+    """
+    head = f"{name}: {temp}C," if temp not in (None, "") else f"{name}:"
+    parts = [head, f"{condition or 'n/a'}."]
+    if low not in (None, "") and high not in (None, ""):
+        parts.append(f"Low {low}C High {high}C.")
+    if rain not in (None, ""):
+        parts.append(f"Rain {rain}%.")
+    if wind not in (None, ""):
+        parts.append(f"Wind {wind} km/h.")
+    return " ".join(parts)
+
+
+def _open_meteo_reply(place: GeoPlace, data: dict) -> str:
+    cur = data.get("current", {}) or {}
+    daily = data.get("daily", {}) or {}
+
+    def _first(seq):
+        return seq[0] if isinstance(seq, list) and seq else None
+
+    return format_weather(
+        place.name,
+        cur.get("temperature_2m"),
+        _describe_code(cur.get("weather_code")),
+        low=_first(daily.get("temperature_2m_min")),
+        high=_first(daily.get("temperature_2m_max")),
+        rain=_first(daily.get("precipitation_probability_max")),
+        wind=cur.get("wind_speed_10m"),
+    )
+
+
+def _wttr_reply(city: str, client: httpx.Client) -> str | None:
+    """Fallback forecast from wttr.in (no key). None on any failure."""
+    url = WTTR_URL.format(city=quote(city, safe=""))
+    try:
+        resp = client.get(url, params={"format": "j1"}, headers=_HEADERS,
+                          timeout=_TIMEOUT)
+    except httpx.HTTPError as exc:
+        logger.warning("wttr.in fallback failed: %s: %s", type(exc).__name__, exc)
+        return None
+    if resp.status_code != 200:
+        logger.warning("wttr.in fallback failed: HTTP %s", resp.status_code)
+        return None
+    try:
+        data = resp.json()
+        cur = data["current_condition"][0]
+        today = (data.get("weather") or [{}])[0]
+        hourly = today.get("hourly") or []
+        rains = [int(h["chanceofrain"]) for h in hourly
+                 if str(h.get("chanceofrain", "")).isdigit()]
+        condition = (cur.get("weatherDesc") or [{}])[0].get("value", "")
+        return format_weather(
+            string.capwords(city),
+            cur.get("temp_C"),
+            condition.strip().lower(),
+            low=today.get("mintempC"),
+            high=today.get("maxtempC"),
+            rain=max(rains) if rains else None,
+            wind=cur.get("windspeedKmph"),
+        )
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        logger.warning("wttr.in fallback returned bad data: %s: %s",
+                       type(exc).__name__, exc)
+        return None
+
+
 def get_weather(city: str, lang: str = "en",
                 client: httpx.Client | None = None) -> str:
     """Return a short English forecast line for a city.
 
-    Example: "Jakarta: 31.0C, partly cloudy. Low 25.0C High 33.0C. Rain 40%.
-    Wind 12.0 km/h." On any failure returns a short ASCII message.
+    Open-Meteo first; if it fails or is non-200, wttr.in. If Open-Meteo works
+    but has no such city, reply "not found" without the fallback.
     """
     del lang  # Output is English for every keyword.
     city = (city or "").strip()
@@ -170,35 +300,14 @@ def get_weather(city: str, lang: str = "en",
     owns = client is None
     client = client or _new_client()
     try:
-        place = geocode_city(city, client=client)
-        if place is None:
-            return f"City '{city}' not found. Try: WEATHER Jakarta"
-
-        data = fetch_forecast(place, client=client)
-        if data is None:
-            return WEATHER_UNAVAILABLE
-
-        cur = data.get("current", {}) or {}
-        daily = data.get("daily", {}) or {}
-
-        def _first(seq):
-            return seq[0] if isinstance(seq, list) and seq else None
-
-        temp = cur.get("temperature_2m")
-        wind = cur.get("wind_speed_10m")
-        tmax = _first(daily.get("temperature_2m_max"))
-        tmin = _first(daily.get("temperature_2m_min"))
-        pop = _first(daily.get("precipitation_probability_max"))
-
-        head = f"{place.name}: {temp}C," if temp is not None else f"{place.name}:"
-        parts = [head, f"{_describe_code(cur.get('weather_code'))}."]
-        if tmin is not None and tmax is not None:
-            parts.append(f"Low {tmin}C High {tmax}C.")
-        if pop is not None:
-            parts.append(f"Rain {pop}%.")
-        if wind is not None:
-            parts.append(f"Wind {wind} km/h.")
-        return " ".join(parts)
+        try:
+            place = _geocode(city, client)
+            if place is None:
+                return f"City '{city}' not found. Try: WEATHER Jakarta"
+            return _open_meteo_reply(place, _forecast(place, client))
+        except OpenMeteoError:
+            logger.warning("Open-Meteo unavailable, falling back to wttr.in")
+        return _wttr_reply(city, client) or WEATHER_UNAVAILABLE
     finally:
         if owns:
             client.close()
@@ -263,7 +372,8 @@ def get_alerts(lang: str = "en", client: httpx.Client | None = None) -> str:
             msg += f" ({when})"
         return msg
     except (httpx.HTTPError, ValueError, TypeError, KeyError,
-            DefusedET.ParseError, DefusedXmlException):
+            DefusedET.ParseError, DefusedXmlException) as exc:
+        logger.warning("BMKG alert feed failed: %s: %s", type(exc).__name__, exc)
         return ALERTS_UNAVAILABLE
     finally:
         if owns:
