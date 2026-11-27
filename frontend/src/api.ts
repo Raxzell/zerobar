@@ -10,6 +10,9 @@ export const REFERENCE_PAGE_BYTES = 2_400_000;
 /** Hard SMS cap from the product constraints. */
 export const MAX_SMS_CHARS = 300;
 
+/** How long the simulator waits for the gateway before giving up. */
+export const REQUEST_TIMEOUT_MS = 45_000;
+
 /** Phone number the simulator sends from. */
 export const DEMO_SENDER = "+6281234567890";
 
@@ -44,7 +47,8 @@ export interface LogEntry {
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 20_000);
+  // 45 s covers a Render cold start plus the backend's Open-Meteo retry.
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal });
     if (!res.ok) {

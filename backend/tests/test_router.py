@@ -94,10 +94,21 @@ def test_help_route_uses_no_llm_and_returns_static_text():
     assert "WEATHER" in text
 
 
-def test_bantuan_route_returns_indonesian_help():
-    route, text = router.route_message("BANTUAN")
+def test_help_text_is_the_english_guide():
+    route, text = router.route_message("HELP")
     assert route is Route.HELP
-    assert "CUACA" in text
+    assert text == (
+        "Send: WEATHER <city>, ALERT, or any emergency question. "
+        "Hotlines: 112/911."
+    )
+
+
+@pytest.mark.parametrize("message", ["BANTUAN", "bantuan", "  Bantuan  "])
+def test_bantuan_still_routes_to_english_help(message):
+    route, text = router.route_message(message)
+    assert route is Route.HELP
+    assert text == router.route_message("HELP")[1]
+    assert "CUACA" not in text
 
 
 def test_weather_route_never_calls_rag(monkeypatch):

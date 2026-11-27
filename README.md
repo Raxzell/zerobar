@@ -4,8 +4,8 @@
 
 Built for **Kiroween 2026**, category **Resurrection**.
 
-> Live Web SMS Simulator: _add your Vercel URL here after deploying_
-> Backend health: _add your Render URL here_ `/api/health`
+> Live Web SMS Simulator: [zerobar-dusky.vercel.app](https://zerobar-dusky.vercel.app)
+> Backend health: [zerobar-backend.onrender.com/api/health](https://zerobar-backend.onrender.com/api/health)
 
 ---
 
@@ -18,9 +18,9 @@ the carrier supports it, and needs no mobile-data plan at all.
 
 ZeroBar brings that old, humble channel back to life as an AI interface:
 
-- Text `CUACA Jakarta` and get a live forecast back as one SMS.
-- Text `PERINGATAN` and get the latest BMKG earthquake bulletin.
-- Text `Gempa saat di dalam gedung` and get grounded, step-by-step safety advice.
+- Text `WEATHER Jakarta` and get a live forecast back as one SMS.
+- Text `ALERT` and get the latest BMKG earthquake bulletin.
+- Text `Earthquake indoors` and get grounded, step-by-step safety advice.
 
 Every reply is plain GSM-7 text, at most 300 characters (2 SMS segments). A
 reply costs a few hundred bytes instead of a 2.4 MB webpage.
@@ -172,7 +172,7 @@ ZeroBar was built spec-first with Kiro.
 | Steering | `.kiro/steering/product-constraints.md` | Always-on rules: GSM-7, 300 chars, LLM bypass, single RAG source, framing |
 | Hooks | `.kiro/hooks/test-on-save.kiro.hook` | Runs the full test suite whenever a backend `.py` file is saved |
 
-### Tests: 106 passing
+### Tests: 128 passing
 
 Run them:
 

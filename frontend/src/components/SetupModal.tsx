@@ -8,11 +8,11 @@ interface Props {
 
 const CURL = `curl -X POST ${INCOMING_URL} \\
   -H "Content-Type: application/json" \\
-  -d '{"sender":"+6281234567890","message":"CUACA Jakarta","source":"simulator"}'`;
+  -d '{"sender":"+6281234567890","message":"WEATHER Jakarta","source":"simulator"}'`;
 
 const WEBHOOK_BODY = `{
   "event": "sms:received",
-  "payload": { "message": "CUACA Jakarta", "phoneNumber": "+6281234567890" }
+  "payload": { "message": "WEATHER Jakarta", "phoneNumber": "+6281234567890" }
 }`;
 
 function CopyBlock({ text, label }: { text: string; label: string }) {

@@ -16,11 +16,11 @@ interface Bubble {
 }
 
 const PRESETS = [
-  "CUACA Jakarta",
-  "WEATHER Tokyo",
-  "PERINGATAN",
-  "Gempa saat di dalam gedung",
-  "BANTUAN",
+  "WEATHER Jakarta",
+  "WEATHER New York",
+  "ALERT",
+  "Earthquake indoors",
+  "HELP",
 ];
 
 const MAX_INPUT = 160;

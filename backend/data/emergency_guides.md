@@ -79,8 +79,8 @@ Keywords: dehydration, dehydrated, thirsty, dehidrasi, dehydrate, diarrhea, heat
 
 ## Emergency hotlines
 
-Keywords: hotline, hotlines, emergency number, nomor darurat, telepon, call, phone, police, polisi, fire, pemadam, ambulance, ambulans, rescue, sar, basarnas, 112, 119, 110, 113, 115
-- 112: general emergency number.
+Keywords: hotline, hotlines, emergency number, nomor darurat, telepon, call, phone, police, polisi, fire, pemadam, ambulance, ambulans, rescue, sar, basarnas, 112, 911, 119, 110, 113, 115
+- 112 or 911: general emergency number.
 - 119: ambulance and medical emergencies.
 - 110: police.
 - 113: fire department.

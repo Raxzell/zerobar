@@ -15,14 +15,13 @@ from typing import Callable
 from . import weather_service
 
 # Help / command list text (static, no LLM, ASCII only).
-HELP_TEXT_EN = (
-    "ZeroBar commands: WEATHER <city> for forecast, ALERT for hazards, "
-    "HELP for this list. Or just ask an emergency question in plain text."
+HELP_TEXT = (
+    "Send: WEATHER <city>, ALERT, or any emergency question. "
+    "Hotlines: 112/911."
 )
-HELP_TEXT_ID = (
-    "Perintah ZeroBar: CUACA <kota> untuk prakiraan, PERINGATAN untuk bahaya, "
-    "BANTUAN untuk daftar ini. Atau tanya keadaan darurat dengan teks biasa."
-)
+# Kept as aliases so older imports still work. Every reply is English.
+HELP_TEXT_EN = HELP_TEXT
+HELP_TEXT_ID = HELP_TEXT
 
 
 class Route(str, Enum):
@@ -102,8 +101,7 @@ def route_message(
         return Route.ALERT, text
 
     if decision.route is Route.HELP:
-        text = HELP_TEXT_ID if decision.lang == "id" else HELP_TEXT_EN
-        return Route.HELP, text
+        return Route.HELP, HELP_TEXT
 
     # RAG route.
     if rag_answer is not None:

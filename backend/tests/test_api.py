@@ -16,7 +16,8 @@ from app.sms_formatter import GSM7_ALLOWED
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ZEROBAR_DB", str(tmp_path / "test.db"))
-    for var in ("GROQ_API_KEY", "OPENAI_API_KEY"):
+    for var in ("GROQ_API_KEY", "OPENAI_API_KEY",
+                "TRACCAR_GATEWAY_URL", "TRACCAR_GATEWAY_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     return TestClient(app)
 

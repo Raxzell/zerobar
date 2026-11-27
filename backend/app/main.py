@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import time
@@ -9,8 +10,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import __version__, rag_engine
@@ -24,6 +26,13 @@ load_dotenv(BASE_DIR / ".env")
 # Reference page size for the bandwidth-saved metric (2.4 MB).
 REFERENCE_PAGE_BYTES = 2_400_000
 LOG_LIMIT = 50
+
+# Sources that are a simulator, not a real phone. No SMS is sent for these.
+SIMULATOR_SOURCES = frozenset({"simulator", "web", "web_simulator"})
+
+_TRACCAR_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+
+logger = logging.getLogger("zerobar.traccar")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS message_log (
@@ -60,6 +69,47 @@ def mask_sender(sender: str) -> str:
     return "*" * (len(sender) - 3) + sender[-3:]
 
 
+def traccar_url() -> str:
+    return (os.environ.get("TRACCAR_GATEWAY_URL") or "").strip()
+
+
+def should_dispatch(source: str) -> bool:
+    """Send a real SMS only for phone-gateway traffic when Traccar is set up."""
+    return bool(traccar_url()) and source.strip().lower() not in SIMULATOR_SOURCES
+
+
+async def dispatch_via_traccar(to: str, message: str) -> None:
+    """POST the reply to Traccar SMS Gateway (org.traccar.gateway).
+
+    Runs as a background task after the HTTP response is sent. Any failure is
+    logged and swallowed, so it can never break /api/sms/incoming. The token
+    and the full phone number are never written to the log.
+    """
+    url = traccar_url()
+    if not url or not message:
+        return
+    headers = {"Content-Type": "application/json"}
+    token = (os.environ.get("TRACCAR_GATEWAY_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = token
+    try:
+        async with httpx.AsyncClient(timeout=_TRACCAR_TIMEOUT) as client:
+            resp = await client.post(
+                url, headers=headers, json={"to": to, "message": message}
+            )
+            resp.raise_for_status()
+        logger.info("Traccar SMS sent to %s (%d chars)", mask_sender(to), len(message))
+    except httpx.HTTPStatusError as exc:
+        logger.warning(
+            "Traccar SMS to %s failed: HTTP %s",
+            mask_sender(to), exc.response.status_code,
+        )
+    except Exception as exc:  # network errors, bad URL, anything else
+        logger.warning(
+            "Traccar SMS to %s failed: %s", mask_sender(to), type(exc).__name__
+        )
+
+
 def _cors_origins() -> list[str]:
     raw = os.environ.get(
         "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
@@ -90,7 +140,7 @@ def health() -> Health:
 
 
 @app.post("/api/sms/incoming", response_model=SMSResponse)
-def incoming_sms(sms: IncomingSMS) -> SMSResponse:
+def incoming_sms(sms: IncomingSMS, background: BackgroundTasks) -> SMSResponse:
     started = time.perf_counter()
     used_llm = False
 
@@ -116,6 +166,9 @@ def incoming_sms(sms: IncomingSMS) -> SMSResponse:
                 formatted["segment_count"], formatted["byte_size"],
             ),
         )
+
+    if should_dispatch(sms.source):
+        background.add_task(dispatch_via_traccar, sms.sender, formatted["message"])
 
     return SMSResponse(
         reply=formatted["message"],
