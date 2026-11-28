@@ -16,6 +16,7 @@ from fastapi import BackgroundTasks, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import __version__, rag_engine
+from .location_store import LocationStore
 from .models import Health, IncomingSMS, LogEntry, SMSResponse, Telemetry
 from .router import route_message
 from .sms_formatter import format_sms_reply
@@ -150,7 +151,10 @@ def incoming_sms(sms: IncomingSMS, background: BackgroundTasks) -> SMSResponse:
         used_llm = result["used_llm"]
         return result["message"]
 
-    route, raw_reply = route_message(sms.message, rag_answer=rag)
+    route, raw_reply = route_message(
+        sms.message, rag_answer=rag,
+        sender=sms.sender, location_store=LocationStore(db_path()),
+    )
     formatted = format_sms_reply(raw_reply)
     latency_ms = int((time.perf_counter() - started) * 1000)
 

@@ -8,12 +8,16 @@ and trailing whitespace.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
 from . import weather_service
+from .location_store import clean_city
+
+logger = logging.getLogger("zerobar.router")
 
 # Help / command list text (static, no LLM, ASCII only).
 HELP_TEXT = (
@@ -25,10 +29,19 @@ HELP_TEXT_EN = HELP_TEXT
 HELP_TEXT_ID = HELP_TEXT
 
 
+# No angle brackets: the SMS formatter strips '>' as Markdown.
+SETLOC_USAGE = "Send SETLOC and a city, e.g. SETLOC Jakarta"
+NO_DEFAULT_CITY = (
+    "No default city yet. Send SETLOC Jakarta once, or WEATHER Jakarta."
+)
+SETLOC_UNAVAILABLE = "Could not save your city now. Send WEATHER Jakarta instead."
+
+
 class Route(str, Enum):
     WEATHER = "weather"
     ALERT = "alert"
     HELP = "help"
+    SETLOC = "setloc"
     RAG = "rag"
 
 
@@ -40,6 +53,7 @@ _KEYWORDS: dict[str, tuple[Route, str]] = {
     "PERINGATAN": (Route.ALERT, "id"),
     "HELP": (Route.HELP, "en"),
     "BANTUAN": (Route.HELP, "id"),
+    "SETLOC": (Route.SETLOC, "en"),
 }
 
 
@@ -89,24 +103,59 @@ def is_keyword_route(message: str) -> bool:
     return classify(message).route is not Route.RAG
 
 
+def _saved_city(store, sender: str | None) -> str | None:
+    if store is None or not sender:
+        return None
+    try:
+        return store.get(sender)
+    except Exception as exc:  # a broken store must not break WEATHER
+        logger.warning("Saved-location lookup failed: %s", type(exc).__name__)
+        return None
+
+
 def route_message(
     message: str,
     rag_answer: Callable[[str], str] | None = None,
     weather_client=None,
+    sender: str | None = None,
+    location_store=None,
 ) -> tuple[Route, str]:
     """Route a message and produce the raw (pre-format) reply text.
 
     Keyword routes resolve here with no LLM. The RAG route is delegated to the
     injected ``rag_answer`` callable so this module does not depend on the RAG
     engine (kept out of scope for this step). Returns (route, raw_text).
+
+    ``sender`` and ``location_store`` enable SETLOC and argument-less WEATHER.
+    Without them, WEATHER with no city keeps its old usage reply.
     """
     decision = classify(message)
 
     if decision.route is Route.WEATHER:
+        city = decision.argument
+        if not city and location_store is not None and sender:
+            city = _saved_city(location_store, sender) or ""
+            if not city:
+                return Route.WEATHER, NO_DEFAULT_CITY
         text = weather_service.get_weather(
-            decision.argument, lang=decision.lang, client=weather_client
+            city, lang=decision.lang, client=weather_client
         )
         return Route.WEATHER, text
+
+    if decision.route is Route.SETLOC:
+        city = clean_city(decision.argument)
+        if not city:
+            return Route.SETLOC, SETLOC_USAGE
+        if location_store is None or not sender:
+            return Route.SETLOC, SETLOC_UNAVAILABLE
+        try:
+            location_store.set(sender, city)
+        except Exception as exc:
+            logger.warning("Saving location failed: %s", type(exc).__name__)
+            return Route.SETLOC, SETLOC_UNAVAILABLE
+        return Route.SETLOC, (
+            f"Default city set: {city}. Send WEATHER for its forecast."
+        )
 
     if decision.route is Route.ALERT:
         text = weather_service.get_alerts(
