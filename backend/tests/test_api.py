@@ -213,3 +213,27 @@ def test_keyword_routes_never_call_llm_even_with_key(client, monkeypatch, messag
     body = post(client, sender="1", message=message).json()
     assert llm.call_count == 0
     assert body["telemetry"]["used_llm"] is False
+
+
+# --- !zb prefix end to end ---------------------------------------------------------
+
+def test_zb_prefix_through_the_api(client):
+    body = post(client, sender="1", message="!zb HELP").json()
+    assert body["telemetry"]["route"] == "help"
+    assert body["telemetry"]["used_llm"] is False
+
+
+@respx.mock
+def test_zb_weather_falls_back_to_wttr_through_the_api(client, monkeypatch):
+    monkeypatch.setattr(ws.time, "sleep", lambda _s: None)
+    respx.get(ws.GEOCODE_URL).mock(return_value=httpx.Response(503))
+    respx.get(url__startswith="https://wttr.in/").mock(
+        return_value=httpx.Response(200, json={
+            "current_condition": [{"temp_C": "30", "windspeedKmph": "9",
+                                   "weatherDesc": [{"value": "Sunny"}]}],
+            "weather": [{"mintempC": "24", "maxtempC": "32",
+                         "hourly": [{"chanceofrain": "20"}]}]}))
+    body = post(client, sender="1", message="!zb WEATHER Jakarta").json()
+    assert body["telemetry"]["route"] == "weather"
+    assert body["reply"] == (
+        "Jakarta: 30C, sunny. Low 24C High 32C. Rain 20%. Wind 9 km/h.")

@@ -155,3 +155,60 @@ def test_rag_route_without_callable_returns_hint():
     route, text = router.route_message("random question")
     assert route is Route.RAG
     assert "HELP" in text
+
+
+# --- optional !zb prefix ------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "message, route, argument",
+    [
+        ("!zb WEATHER Jakarta", Route.WEATHER, "Jakarta"),
+        ("!ZB weather New York", Route.WEATHER, "New York"),
+        ("  !Zb   ALERT  ", Route.ALERT, ""),
+        ("!zb HELP", Route.HELP, ""),
+        ("!zb cuaca Bandung", Route.WEATHER, "Bandung"),
+        ("!zb how to treat a burn", Route.RAG, "how to treat a burn"),
+    ],
+)
+def test_zb_prefix_is_stripped(message, route, argument):
+    decision = router.classify(message)
+    assert decision.route is route
+    assert decision.argument == argument
+
+
+def test_zb_alone_is_empty_rag():
+    assert router.classify("!zb").route is Route.RAG
+    assert router.classify("!zb").argument == ""
+
+
+def test_zb_must_be_its_own_word():
+    # '!zbHELP' or '!zbx' is not the prefix, so nothing is stripped.
+    assert router.classify("!zbHELP").route is Route.RAG
+    assert router.strip_prefix("!zbx HELP") == "!zbx HELP"
+
+
+def test_zb_only_stripped_at_start():
+    assert router.strip_prefix("HELP !zb") == "HELP !zb"
+    assert router.classify("tell me !zb WEATHER").route is Route.RAG
+
+
+def test_zb_prefix_help_uses_no_llm():
+    called = {"rag": False}
+    route, text = router.route_message(
+        "!ZB help", rag_answer=lambda q: called.__setitem__("rag", True))
+    assert route is Route.HELP
+    assert called["rag"] is False
+    assert text.startswith("Send: WEATHER <city>")
+
+
+def test_zb_prefix_weather_passes_city(monkeypatch):
+    monkeypatch.setattr(
+        router.weather_service, "get_weather",
+        lambda city, lang="en", client=None: f"[{city}]")
+    assert router.route_message("!zb WEATHER Jakarta") == (Route.WEATHER, "[Jakarta]")
+
+
+def test_zb_prefix_rag_gets_clean_question():
+    seen = []
+    router.route_message("!zb earthquake indoors", rag_answer=lambda q: seen.append(q) or "ok")
+    assert seen == ["earthquake indoors"]

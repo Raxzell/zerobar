@@ -8,6 +8,7 @@ and trailing whitespace.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
@@ -49,12 +50,25 @@ class RouteDecision:
     argument: str  # text after the first token (e.g. the city name)
 
 
+_ZB_PREFIX = re.compile(r"^!zb(?:\s+|$)", re.IGNORECASE)
+
+
+def strip_prefix(message: str) -> str:
+    """Drop an optional leading '!zb' trigger (any case), then trim.
+
+    '!zb WEATHER Jakarta' -> 'WEATHER Jakarta'. '!zbx' is left alone.
+    """
+    text = (message or "").strip()
+    return _ZB_PREFIX.sub("", text, count=1).strip()
+
+
 def classify(message: str) -> RouteDecision:
     """Decide the route for a message from its first token.
 
-    Never calls an LLM or the network; pure string logic.
+    An optional leading '!zb' prefix is ignored. Never calls an LLM or the
+    network; pure string logic.
     """
-    text = (message or "").strip()
+    text = strip_prefix(message)
     if not text:
         return RouteDecision(Route.RAG, "en", "")
 
