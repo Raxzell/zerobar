@@ -122,10 +122,37 @@ curl -X POST http://localhost:8000/api/sms/incoming \
 
 | Text | Route | LLM |
 | --- | --- | --- |
-| `WEATHER <city>` / `CUACA <kota>` | Open-Meteo forecast | never |
+| `WEATHER <city>` / `CUACA <kota>` | Open-Meteo forecast (wttr.in fallback) | never |
+| `WEATHER` (no city) | Forecast for your saved default city | never |
+| `SETLOC <city>` | Save your default city | never |
 | `ALERT` / `PERINGATAN` | BMKG latest earthquake | never |
 | `HELP` / `BANTUAN` | Command list | never |
 | any other text | Grounded RAG | only if a key is set |
+
+Every command also works with an optional `!zb` prefix, any case:
+`!zb WEATHER Jakarta`, `!zb SETLOC Jakarta`, `!zb ALERT`, `!zb HELP`.
+
+### Weather advisories
+
+Weather replies add a short advisory when the forecast calls for it. The
+rules are fixed thresholds in `backend/app/weather_service.py`, so no LLM is
+involved.
+
+| Advisory | Triggers when |
+| --- | --- |
+| `(!) Extreme Heat` | temperature >= 32C, or feels-like >= 33C |
+| `(!) Cold Alert` | temperature <= 12C, or feels-like <= 10C |
+| `(!) Flood/Heavy Rain Risk` | in the next 6 hours: any hour with >= 15 mm rain, or 2+ hours with a heavy-rain weather code |
+
+Advisories use `(!)` instead of `[!]` because square brackets are GSM-7
+escape characters. If a full advisory would push the SMS past 300 characters,
+ZeroBar swaps in a shorter form.
+
+### Default city: `!zb SETLOC <city>`
+
+Send `!zb SETLOC Jakarta` once. After that, a bare `!zb WEATHER` returns the
+Jakarta forecast. The phone number is never stored: each sender is keyed by a
+SHA-256 hash of the number, salted with `ZEROBAR_HASH_SALT`.
 
 ### Optional LLM
 
@@ -149,10 +176,13 @@ backend.
 | Piece | Host | Config |
 | --- | --- | --- |
 | Backend | Render | `render.yaml` (Blueprint) |
-| Frontend | Vercel | `vercel.json` (builds `frontend/`) |
+| Frontend | Vercel | `frontend/vercel.json` (Root Directory: `frontend`) |
 
 1. **Render:** New -> Blueprint -> pick this repo. Optional secrets:
    `GROQ_API_KEY`, `OPENAI_API_KEY`, `LLM_MODEL`, `FRONTEND_ORIGIN`.
+   Also set `ZEROBAR_HASH_SALT` to a long random string. It salts the
+   phone-number hashes used by `SETLOC`. Keep it fixed: changing it orphans
+   every saved default city.
 2. **Vercel:** import the repo, then set `VITE_API_BASE_URL` to the Render URL
    under Project Settings -> Environment Variables, and deploy.
    Any `*.vercel.app` origin is already allowed by CORS.
@@ -172,7 +202,7 @@ ZeroBar was built spec-first with Kiro.
 | Steering | `.kiro/steering/product-constraints.md` | Always-on rules: GSM-7, 300 chars, LLM bypass, single RAG source, framing |
 | Hooks | `.kiro/hooks/test-on-save.kiro.hook` | Runs the full test suite whenever a backend `.py` file is saved |
 
-### Tests: 128 passing
+### Tests: 224 passing unit tests
 
 Run them:
 
@@ -192,8 +222,10 @@ including random Unicode, emoji and 1000-character messages:
 
 Other tests cover keyword routing, the no-LLM guarantee (even with a key set),
 BM25 retrieval, the extractive fallback, rejected invented numbers, BMKG XML
-errors and timeouts, webhook payloads, SQLite logging and CORS. All network
-calls are mocked, so the suite runs offline.
+errors and timeouts, the wttr.in fallback, heat/cold/flood advisories under
+the 300-char cap, `!zb SETLOC` and hashed sender storage, webhook payloads,
+SQLite logging and CORS. All network calls are mocked, so the suite runs
+offline.
 
 ## Project layout
 
@@ -204,9 +236,8 @@ zerobar/
 │   ├── app/          # FastAPI app, router, weather, RAG, formatter
 │   ├── data/         # emergency_guides.md (the only RAG source)
 │   └── tests/        # pytest + Hypothesis
-├── frontend/         # React + Vite + TypeScript + Tailwind
+├── frontend/         # React + Vite + TypeScript + Tailwind (+ vercel.json)
 ├── render.yaml
-├── vercel.json
 └── LICENSE           # MIT
 ```
 
